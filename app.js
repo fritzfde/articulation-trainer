@@ -6,9 +6,13 @@ const CATS = window.CATS, TRICKS = window.TRICKS, SCEN = window.SCENARIOS, FW = 
 
 /* ---------------- state ---------------- */
 const KEY = "articulate.v1";
-const def = () => ({ xp:0, days:{}, quiz:{}, favs:[], notes:[], speak:[], wk:null, bonus:0 });
+const def = () => ({ xp:0, days:{}, quiz:{}, favs:[], notes:[], speak:[], wk:null, bonus:0, prog:{ done:{}, inprog:null }, ob:null, cert:null, v:3 });
 let S;
 try { S = Object.assign(def(), JSON.parse(localStorage.getItem(KEY) || "{}")); } catch(e){ S = def(); }
+/* migrate v1/v2 progress: keep xp, streak days, quiz stats, favourites, notes, arena rounds */
+if (!S.prog || typeof S.prog !== "object") S.prog = { done:{}, inprog:null };
+if (!S.prog.done) S.prog.done = {};
+S.v = 3;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e){} };
 
 const pad = n => String(n).padStart(2,"0");
@@ -67,7 +71,8 @@ function clearTimers(){ timers.forEach(t=>{clearInterval(t);clearTimeout(t);}); 
 
 function renderTop(){
   const st = streak();
-  $("#topstats").innerHTML = `<span class="pill" title="Day streak">🔥 ${st}</span><span class="pill" title="Experience points">✦ ${S.xp}</span>`;
+  const cd = typeof curDay === "function" ? Math.min(28, curDay()) : 1;
+  $("#topstats").innerHTML = `<a class="pill" href="#program" title="Program day">Day ${cd}/28</a><span class="pill" title="Day streak">🔥 ${st}</span><span class="pill hide-xs" title="Experience points">✦ ${S.xp}</span>`;
 }
 function setProg(p){ $("#sheet-prog").style.width = Math.max(0,Math.min(100,p)) + "%"; }
 
@@ -75,10 +80,15 @@ function setProg(p){ $("#sheet-prog").style.width = Math.max(0,Math.min(100,p)) 
 let tab = "today";
 function route(){
   const h = (location.hash||"#today").slice(1);
-  tab = ["today","tricks","speak","vault"].includes(h) ? h : "today";
-  document.querySelectorAll("[data-tab]").forEach(a => a.classList.toggle("on", a.dataset.tab === tab));
+  let m;
+  if ((m = h.match(/^day\/(\d+)$/))) tab = "day:" + Math.max(1, Math.min(28, +m[1]));
+  else if (h === "certificate") tab = "certificate";
+  else tab = ["today","program","tricks","speak","vault"].includes(h) ? h : "today";
+  const nav = tab.startsWith("day:") || tab === "certificate" ? "program" : tab;
+  document.querySelectorAll("[data-tab]").forEach(a => a.classList.toggle("on", a.dataset.tab === nav));
   clearTimers();
-  ({today:renderToday, tricks:renderTricks, speak:renderSpeak, vault:renderVault})[tab]();
+  if (tab.startsWith("day:")) renderDay(+tab.slice(4));
+  else ({today:renderToday, program:renderProgram, certificate:renderCert, tricks:renderTricks, speak:renderSpeak, vault:renderVault})[tab]();
   window.scrollTo(0,0);
 }
 
@@ -88,51 +98,6 @@ function wk(){
   if (!S.wk || S.wk.date !== today()) S.wk = { date: today(), done:[false,false,false,false,false] };
   return S.wk;
 }
-function renderToday(){
-  const plan = dailyPlan(today()), w = wk(), lv = level(), st = streak();
-  const doneToday = !!S.days[today()];
-  const nDone = w.done.filter(Boolean).length;
-  const hr = new Date().getHours();
-  const greet = hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
-  let week = "";
-  for (let i=6;i>=0;i--){
-    const d = addDays(new Date(), -i), k = dkey(d);
-    week += `<div><i class="${S.days[k]?"done":""} ${i===0?"today":""}"></i>${"SMTWTFS"[d.getDay()]}</div>`;
-  }
-  $("#app").innerHTML = `
-  <div class="stack fade">
-    <div class="hero">
-      <div class="eyebrow">${new Date().toLocaleDateString("en-GB",{weekday:"long",day:"numeric",month:"long"})}</div>
-      <h1 style="margin-top:6px">${greet}, Alex.</h1>
-      <p class="muted">Five minutes a day to speak like a man whose time is valuable — calm, clear, never needy.</p>
-    </div>
-    <div class="grid2">
-      <div class="card streak-card">
-        <div class="streak-num"><b>${st}</b><span>day${st===1?"":"s"}</span></div>
-        <div>
-          <div class="toggle-row"><b>Level ${lv.n} · ${lv.name}</b><span class="small muted">${S.xp} XP</span></div>
-          <div class="xpbar"><b style="width:${lv.pct}%"></b></div>
-          <div class="small muted" style="margin-top:4px">${lv.toNext} XP to next level</div>
-          <div class="week">${week}</div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="toggle-row"><div><div class="eyebrow">Daily workout · ${CATS[plan.focus].short} focus</div><h2 style="margin-top:4px">${doneToday ? "Done for today ✓" : nDone ? "Keep going" : "Your 5-minute workout"}</h2></div></div>
-        <ol class="steps">${STEP_NAMES.map((s,i)=>`<li><span class="dot ${w.done[i]?"done":""}">${w.done[i]?"✓":i+1}</span><div><div class="t">${s[0]}</div><div class="m">${s[1]}</div></div></li>`).join("")}</ol>
-        ${doneToday
-          ? `<button class="btn btn-dark btn-block" data-act="bonus">Bonus round · 5 fresh scenarios</button>`
-          : `<button class="btn btn-primary btn-block" data-act="workout">${nDone ? "Resume workout" : "Start workout"} →</button>`}
-      </div>
-    </div>
-    <div class="card mission">
-      <div class="eyebrow">Today’s real-world mission</div>
-      <p class="big">${esc(plan.mission)}</p>
-    </div>
-    <div class="section-h"><h2>Today’s upgrades</h2><a class="link" href="#tricks">All tricks →</a></div>
-    <div class="grid2">${plan.tricks.map(trickCard).join("")}</div>
-  </div>`;
-}
-
 /* ---------------- workout flow ---------------- */
 let flow = null;
 function openSheet(){ $("#sheet").classList.add("show"); document.body.style.overflow = "hidden"; }
@@ -294,7 +259,8 @@ function quizStats(cat){
 }
 function renderTricks(){
   $("#app").innerHTML = `<div class="stack fade">
-    <div class="hero"><div class="eyebrow">Say this, not that</div><h1 style="margin-top:6px">The trick library</h1><p class="muted">${TRICKS.length} upgrades · ${SCEN.length} scenario quizzes. Every line is built to position you as calm, grounded and high-value — never needy, never try-hard. Tap “Why it works” for the psychology.</p></div>
+    <div class="hero"><div class="eyebrow">Say this, not that</div><h1 style="margin-top:6px">The trick library</h1><p class="muted">Everything beyond the 28-day program: ${TRICKS.length} upgrades · ${SCEN.length} scenario quizzes. Every line is built to position you as calm, grounded and high-value — never needy, never try-hard. Tap “Why it works” for the psychology.</p></div>
+    <button class="card drill" data-act="workout"><span class="ic">✺</span><span><b style="display:block">Classic 5-minute mix</b><span class="small muted">The original daily workout: warm-up, 2 upgrades, quiz, 60-second arena, mission</span></span></button>
     <div class="section-h" style="margin-top:8px"><h2>Practice scenarios</h2></div>
     <div class="quiz-cats">
       <button class="qcat feature" data-act="quiz" data-cat="all"><span class="ic">✺</span><div><b>Mixed challenge</b><span>10 random scenarios${quizStats("all").pct!==null?` · ${quizStats("all").pct}% accuracy`:""}</span></div></button>
@@ -369,7 +335,7 @@ function runArena(o){
   const fw = o.fw, secs = o.secs, useMic = !!(o.mic && SR);
   let finalText = "", interim = "", t0 = 0, phase = "prep";
   const C = 2*Math.PI*96;
-  const head = o.inFlow ? "Step 4 of 5 · 60-second Arena" : "Articulation Arena";
+  const head = o.head || (o.inFlow ? "Step 4 of 5 · 60-second Arena" : "Articulation Arena");
   sheetHTML(`<div class="eyebrow">${head}</div>
     <p class="topic" style="margin:10px 0 4px">${esc(o.topic)}</p>
     <p class="small muted">Framework: <b>${esc(fw.name)}</b></p>
@@ -473,10 +439,12 @@ function renderVault(){
   if (vTab === "progress") {
     const total = Object.keys(S.days).length, lv = level();
     const acc = quizStats("all");
-    vb.innerHTML = `<div class="stats"><div class="stat"><b>${streak()}</b><span>current streak</span></div><div class="stat"><b>${bestStreak()}</b><span>best streak</span></div><div class="stat"><b>${total}</b><span>workouts</span></div></div>
+    vb.innerHTML = `<div class="stats" style="margin-bottom:10px"><div class="stat"><b>${nDone()}/28</b><span>program days</span></div><div class="stat"><b>${[7,14,28].filter(m=>nDone()>=m).length}/3</b><span>milestones</span></div><div class="stat"><b>${ob().time||9}m</b><span>daily plan</span></div></div>
+      <div class="stats"><div class="stat"><b>${streak()}</b><span>current streak</span></div><div class="stat"><b>${bestStreak()}</b><span>best streak</span></div><div class="stat"><b>${total}</b><span>days practised</span></div></div>
       <div class="stats" style="margin-top:10px"><div class="stat"><b>${S.xp}</b><span>XP · L${lv.n}</span></div><div class="stat"><b>${acc.pct===null?"–":acc.pct+"%"}</b><span>quiz accuracy</span></div><div class="stat"><b>${S.speak.length}</b><span>arena rounds</span></div></div>
       <div class="card" style="margin-top:16px"><div class="eyebrow" style="margin-bottom:8px">Accuracy by skill</div>${Object.entries(CATS).map(([k,c])=>{const q=quizStats(k);return `<div class="bar-row"><span>${c.short}</span><div class="xpbar"><b style="width:${q.pct||0}%"></b></div><span class="small muted">${q.pct===null?"–":q.pct+"%"}</span></div>`;}).join("")}</div>
       <div class="card" style="margin-top:16px"><div class="eyebrow">Put it on your Home Screen</div><p style="margin-top:6px" class="small">On iPhone: open this page in Safari → tap Share → <b>Add to Home Screen</b>. It opens full-screen like an app and keeps your progress.</p></div>
+      <button class="btn btn-ghost btn-block" style="margin-top:16px" data-act="redo-ob">Change goal, focus or daily time</button>
       <div class="grid2" style="margin-top:16px"><button class="btn btn-ghost" data-act="export">Export progress</button><button class="btn btn-ghost" style="color:var(--red)" data-act="reset">Reset all data</button></div>`;
   }
 }
@@ -544,11 +512,385 @@ function openDrill(d){
   }
 }
 
+/* ---------------- PROGRAM (28 days) ---------------- */
+const PROG = window.PROGRAM, MS = window.MILESTONES, WEEKS = window.PROGRAM_WEEKS;
+const GOALS = [
+  {k:"meetings", ic:"◧", t:"Meetings & client calls", s:"Open strong, get decisions", g:"linear-gradient(135deg,#2E5B45,#5E8A6E)"},
+  {k:"interviews", ic:"◎", t:"Interviews & salary", s:"Recruiters, US roles, your rate", g:"linear-gradient(135deg,#1C1C1A,#4A4740)"},
+  {k:"social", ic:"◐", t:"Dating & social", s:"Openers, small talk, presence", g:"linear-gradient(135deg,#B8925A,#E39B4B)"},
+  {k:"leadership", ic:"▲", t:"Leadership", s:"Hold the room, push back, pitch", g:"linear-gradient(135deg,#3A3A36,#2E5B45)"}];
+const WEAK = [
+  {k:"filler", ic:"〰", t:"Filler words", s:"um, like, basically — äh, halt, quasi", cat:"voice"},
+  {k:"overexplain", ic:"≡", t:"Overexplaining", s:"Five reasons where one will do", cat:"pressure"},
+  {k:"apologize", ic:"✕", t:"Apologizing", s:"“Sorry to bother you…”", cat:"confidence"},
+  {k:"nerves", ic:"◆", t:"Nerves under pressure", s:"Blank mind, rushing, rising tone", cat:"pressure"},
+  {k:"smalltalk", ic:"☕", t:"Small talk", s:"Openers that actually start conversations", cat:"rooms"}];
+const TIMES = [{k:5,ic:"5",t:"5 min a day",s:"Express: lesson, rewrite, mission"},{k:9,ic:"9",t:"9 min a day",s:"The full program day · recommended"},{k:15,ic:"15",t:"15 min a day",s:"Full day + bonus scenarios"}];
+const CTXS = [{k:"de",ic:"DE",t:"Mostly German",s:"See the German version of every line"},{k:"en",ic:"EN",t:"Mostly English",s:"International clients, US interviews"},{k:"both",ic:"DE·EN",t:"Both",s:"English drills, German lines alongside"}];
+const WEAK_RE = /\b(sorry|so sorry|just|maybe|possibly|i think|i guess|kind of|sort of|does that make sense|makes sense\?|if that'?s okay|no worries|no problem|um+|uh+|like|basically|actually|literally|hopefully|you know|entschuldigung|vielleicht|eigentlich|irgendwie|ich glaube|halt|quasi|äh+m?|ähm)\b/gi;
+
+const P = () => { if (!S.prog || typeof S.prog !== "object") S.prog = { done:{}, inprog:null }; if (!S.prog.done) S.prog.done = {}; return S.prog; };
+const isDone = n => !!P().done[n];
+const nDone = () => Object.keys(P().done).filter(k => +k>=1 && +k<=28).length;
+const unlocked = n => n === 1 || isDone(n-1);
+function curDay(){ for (let n=1;n<=28;n++) if (!isDone(n)) return n; return 29; }
+const dayObj = n => PROG[n-1];
+const ob = () => S.ob || {};
+const isFocus = d => !!ob().weak && d.weak.includes(ob().weak);
+const isGoal = d => !!ob().goal && d.goal.includes(ob().goal);
+function nextMilestone(){ const c = nDone(); return [7,14,28].find(m => m > c); }
+function scenById(id){ return SCEN.find(s => s.id === id); }
+function dayQuiz(d){ return typeof d.q === "string" ? scenById(d.q) : d.q; }
+function weakCat(){ const w = WEAK.find(x => x.k === ob().weak); return w ? w.cat : "confidence"; }
+const fmtDate = k => new Date(k+"T12:00:00").toLocaleDateString("en-GB",{day:"numeric",month:"long",year:"numeric"});
+
+/* ---------- onboarding ---------- */
+let obStep = 0, obDraft = {};
+function needsOnboarding(){ return !S.ob || !S.ob.doneAt; }
+function openOnboarding(){ obStep = 0; obDraft = Object.assign({ name:"Alex", time:9 }, S.ob||{}); $("#ob").classList.add("show"); document.body.style.overflow = "hidden"; renderOb(); }
+function closeOnboarding(){ $("#ob").classList.remove("show"); document.body.style.overflow = ""; }
+function obCards(list, field, cls){
+  return `<div class="ob-cards ${cls||""}">${list.map(o => `<button class="ob-card ${obDraft[field]===o.k?"on":""}" data-obf="${field}" data-obv="${o.k}">
+    <span class="ob-art" ${o.g?`style="background:${o.g}"`:""}><span>${o.ic}</span></span>
+    <span class="ob-txt"><b>${esc(o.t)}</b><small>${esc(o.s)}</small></span><span class="ob-tick">✓</span></button>`).join("")}</div>`;
+}
+function renderOb(){
+  const total = 6, el = $("#ob-body");
+  $("#ob-prog").style.width = (obStep/total*100) + "%";
+  $("#ob-back").style.visibility = obStep ? "visible" : "hidden";
+  let h = "", cta = "Continue", ok = true;
+  const carried = Object.keys(S.days).length;
+  if (obStep === 0) {
+    h = `<div class="ob-hero">
+      <div class="ob-proof"><span>28 days</span><i></i><span>9 min a day</span><i></i><span>on your device</span></div>
+      <h1 class="display grad">Speak like your time is valuable</h1>
+      <p class="ob-sub">to fix your openers, drop the apologies and get to the point — in 28 days.</p>
+      <ul class="ob-ms">
+        <li><b>In 1 week</b><span>You open every meeting in three sentences.</span></li>
+        <li><b>In 2 weeks</b><span>“Sorry” and “I think maybe” are gone from every ask.</span></li>
+        <li><b>In 1 month</b><span>You finish the program and earn your certificate.</span></li>
+      </ul>
+      ${carried ? `<p class="small muted" style="margin-top:14px">Your ${S.xp} XP and practice history carry over.</p>` : ""}
+    </div>`;
+    cta = "Build my program";
+  } else if (obStep === 1) { h = `<div class="ob-q"><div class="eyebrow">Question 1 of 4</div><h2>What do you want to sharpen first?</h2></div>${obCards(GOALS,"goal","grid")}`; ok = !!obDraft.goal; }
+  else if (obStep === 2) { h = `<div class="ob-q"><div class="eyebrow">Question 2 of 4</div><h2>What costs you the most right now?</h2></div>${obCards(WEAK,"weak")}`; ok = !!obDraft.weak; }
+  else if (obStep === 3) { h = `<div class="ob-q"><div class="eyebrow">Question 3 of 4</div><h2>How much time per day?</h2><p class="muted">Scarce time is the point. Pick what you’ll actually protect.</p></div>${obCards(TIMES,"time")}`; ok = !!obDraft.time; }
+  else if (obStep === 4) { h = `<div class="ob-q"><div class="eyebrow">Question 4 of 4</div><h2>Which language do you work in?</h2></div>${obCards(CTXS,"ctx")}`; ok = !!obDraft.ctx; }
+  else if (obStep === 5) { h = `<div class="ob-q"><div class="eyebrow">Your certificate</div><h2>Whose name goes on it?</h2><p class="muted">Shown on your day-28 certificate. Stays on this device.</p></div>
+      <input class="search ob-name" id="obname" maxlength="40" value="${esc(obDraft.name||"")}" placeholder="Your name" autocomplete="name">`; ok = true; }
+  else {
+    const g = GOALS.find(x=>x.k===obDraft.goal), w = WEAK.find(x=>x.k===obDraft.weak);
+    const focus = PROG.filter(d => d.weak.includes(obDraft.weak)).map(d=>d.d);
+    h = `<div class="ob-hero">
+      <div class="eyebrow">Your plan is ready</div>
+      <h1 class="display" style="margin-top:8px">Articulation Certificate <span class="grad">in 28 Days</span></h1>
+      <div class="ob-summary">
+        <div><span>Goal</span><b>${esc(g.t)}</b></div><div><span>Focus</span><b>${esc(w.t)}</b></div>
+        <div><span>Daily</span><b>${obDraft.time} min</b></div><div><span>Language</span><b>${esc(CTXS.find(x=>x.k===obDraft.ctx).t)}</b></div>
+      </div>
+      <p class="muted" style="margin-top:14px">All 28 days stay in order — they build on each other. Days ${focus.slice(0,6).join(", ")}${focus.length>6?"…":""} hit <b>${esc(w.t.toLowerCase())}</b> hardest and are marked as your focus.</p>
+      <ul class="ob-ms" style="margin-top:16px">
+        <li><b>Day 7</b><span>${MS[7].promise}</span></li><li><b>Day 14</b><span>${MS[14].promise}</span></li><li><b>Day 28</b><span>${MS[28].promise}</span></li>
+      </ul></div>`;
+    cta = "See the full program";
+  }
+  el.innerHTML = `<div class="fade">${h}</div>`;
+  el.parentElement.scrollTop = 0;
+  const b = $("#ob-cta"); b.disabled = !ok; b.querySelector("span").textContent = cta;
+  $("#ob-alt").style.display = obStep === 6 ? "" : "none";
+  const ni = $("#obname"); if (ni) ni.oninput = () => { obDraft.name = ni.value; };
+}
+function obNext(){
+  if (obStep === 5) { const ni = $("#obname"); obDraft.name = (ni ? ni.value : obDraft.name || "").trim(); }
+  if (obStep < 6) { obStep++; renderOb(); return; }
+  finishOb("#program");
+}
+function finishOb(dest){
+  S.ob = Object.assign({}, obDraft, { doneAt: S.ob && S.ob.doneAt || today() }); save(); closeOnboarding(); renderTop();
+  if (dest === "start") { route(); startDay(curDay() > 28 ? 28 : curDay()); }
+  else if (location.hash === dest) route(); else location.hash = dest;
+}
+document.addEventListener("click", e => {
+  const c = e.target.closest("[data-obf]");
+  if (c) { obDraft[c.dataset.obf] = c.dataset.obf === "time" ? +c.dataset.obv : c.dataset.obv; renderOb(); setTimeout(() => { if ($("#ob").classList.contains("show")) obNext(); }, 260); return; }
+  if (e.target.closest("#ob-cta")) obNext();
+  else if (e.target.closest("#ob-back")) { if (obStep) { obStep--; renderOb(); } }
+  else if (e.target.closest("#ob-alt")) { finishOb("start"); }
+});
+
+/* ---------- shared bits ---------- */
+function dayHero(d, opts){
+  const n = d.d, done = isDone(n), un = unlocked(n), t = ob().time || 9;
+  const steps = t === 5 ? "Lesson · rewrite · mission" : t === 15 ? "Lesson · 2 drills · bonus · mission" : "Lesson · 2 drills · 30-sec mission";
+  const ms = MS[n];
+  return `<div class="ad-hero">
+    <div class="ad-eyebrow">Day ${n} of 28 · ${t} min${isFocus(d)?` · <span class="ad-focus">Your focus</span>`:""}</div>
+    <h1 class="display">${esc(d.t)}</h1>
+    <p class="ad-sub">${esc(d.p.split(/(?<=[.!?])\s/)[0])}</p>
+    <div class="ad-meta"><span>${steps}</span>${ms?`<span>${ms.icon} Milestone</span>`:""}${done?`<span>✓ Done ${fmtDate(P().done[n])}</span>`:""}</div>
+    ${un ? `<button class="btn btn-cta btn-block" data-act="start-day" data-d="${n}">${done ? `Redo Day ${n}` : P().inprog && P().inprog.d===n ? `Resume Day ${n}` : `Start Day ${n}`}<span class="arr">→</span></button>`
+         : `<button class="btn btn-cta btn-block" disabled>🔒 Finish Day ${n-1} to unlock</button>`}
+    ${opts && opts.more ? `<a class="ad-link" href="#program">See the full program →</a>` : ""}
+  </div>`;
+}
+function fixCard(d){
+  const c = ob().ctx;
+  return `<div class="card"><div class="eyebrow">What you’ll fix</div>
+    <div class="lbl not" style="margin-top:12px">Not that</div><p class="not-t">${esc(d.bad)}</p>
+    <div class="lbl say">Say this</div><p class="say-t">${esc(d.good)}</p>
+    ${c==="de"||c==="both" ? `<div class="lbl say" style="margin-top:12px;color:var(--gold)">Auf Deutsch</div><p class="say-t" style="font-size:17px">${esc(d.de)}</p>` : ""}</div>`;
+}
+function progressCard(){
+  const c = nDone(), st = streak(), nm = nextMilestone();
+  return `<div class="card streak-card">
+    <div class="streak-num"><b>${st}</b><span>day${st===1?"":"s"}</span></div>
+    <div><div class="toggle-row"><b>${c} of 28 days</b><span class="small muted">${S.xp} XP</span></div>
+      <div class="xpbar"><b style="width:${c/28*100}%"></b></div>
+      <div class="small muted" style="margin-top:6px">${nm ? `${nm-c} day${nm-c===1?"":"s"} to: ${MS[nm].promise}` : "Program complete — certificate unlocked."}</div>
+      <div class="badges">${[7,14,28].map(m=>`<span class="badge ${c>=m?"on":""}" title="${esc(MS[m].name)}"><i>${MS[m].icon}</i>Day ${m}</span>`).join("")}</div>
+    </div></div>`;
+}
+
+/* ---------- TODAY ---------- */
+function renderToday(){
+  const cd = curDay();
+  const hr = new Date().getHours(), greet = hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
+  const name = (ob().name || "Alex").split(" ")[0];
+  const wc = weakCat(), wk7 = WEAK.find(x=>x.k===ob().weak);
+  const extras = [
+    `<button class="card drill" data-act="focus-quiz"><span class="ic">${CATS[wc].icon}</span><span><b style="display:block">Focus drill${wk7?` · ${esc(wk7.t)}`:""}</b><span class="small muted">5 scenarios from your weak spot</span></span></button>`,
+    `<a class="card drill" href="#speak"><span class="ic">◎</span><span><b style="display:block">Speaking Arena</b><span class="small muted">Random topic, timer, filler check</span></span></a>`,
+    `<button class="card drill" data-act="workout"><span class="ic">✺</span><span><b style="display:block">Classic 5-minute mix</b><span class="small muted">Warm-up, upgrades, quiz, arena</span></span></button>`,
+    `<a class="card drill" href="#tricks"><span class="ic">✦</span><span><b style="display:block">Library</b><span class="small muted">${TRICKS.length} upgrades · ${SCEN.length} scenarios</span></span></a>`];
+  if (ob().goal === "social") extras.unshift(extras.splice(1,1)[0]);
+  if (cd > 28) {
+    $("#app").innerHTML = `<div class="stack fade">
+      <div class="ad-hero"><div class="ad-eyebrow">${greet}, ${esc(name)} · Program complete</div><h1 class="display">28 days. <span class="grad">Done.</span></h1>
+        <p class="ad-sub">You finished every day. Keep the edge with the library and arena — and redo any day when a big call is coming.</p>
+        <a class="btn btn-cta btn-block" href="#certificate">View your certificate<span class="arr">→</span></a><a class="ad-link" href="#program">See the full program →</a></div>
+      ${progressCard()}
+      <div class="section-h"><h2>Keep sharp</h2></div><div class="drill-list">${extras.join("")}</div></div>`;
+    return;
+  }
+  const d = dayObj(cd);
+  $("#app").innerHTML = `<div class="stack fade">
+    <div class="hello"><span class="muted">${greet}, ${esc(name)}.</span></div>
+    ${dayHero(d, { more:true })}
+    <div class="grid2">${fixCard(d)}${progressCard()}</div>
+    <div class="section-h"><h2>Extra practice</h2><a class="link" href="#tricks">Library →</a></div>
+    <div class="drill-list">${extras.join("")}</div>
+  </div>`;
+}
+
+/* ---------- PROGRAM MAP ---------- */
+function renderProgram(){
+  const c = nDone(), cd = curDay();
+  let html = `<div class="stack fade">
+    <div class="ad-hero">
+      <div class="ad-eyebrow">28 days · 9 min a day</div>
+      <h1 class="display">Articulation Certificate <span class="grad">in 28 Days</span></h1>
+      <p class="ad-sub">Speak like a man whose time is valuable — calm, clear, no apologies, no filler.</p>
+      <div class="ms-row">${[7,14,28].map(m=>`<div class="ms ${c>=m?"on":""}"><b>${m===7?"In 1 week":m===14?"In 2 weeks":"In 1 month"}</b><span>${MS[m].promise}</span></div>`).join("")}</div>
+      ${cd<=28 ? `<button class="btn btn-cta btn-block" data-act="start-day" data-d="${cd}">${c?`Continue · Day ${cd}`:"Start Day 1"}<span class="arr">→</span></button>` : `<a class="btn btn-cta btn-block" href="#certificate">View your certificate<span class="arr">→</span></a>`}
+    </div>
+    <div class="card"><div class="toggle-row"><b>${c} of 28 complete</b><span class="small muted">${streak()}-day streak</span></div><div class="xpbar"><b style="width:${c/28*100}%"></b></div>
+      ${ob().weak ? `<p class="small muted" style="margin-top:8px"><span class="focus-dot"></span> marks your focus: ${esc(WEAK.find(x=>x.k===ob().weak).t.toLowerCase())}.</p>` : ""}</div>`;
+  WEEKS.forEach(w => {
+    html += `<div class="week-h"><span>Week ${w.n}</span><b>${esc(w.name)}</b><small>${esc(w.sub)}</small></div><ol class="path">`;
+    PROG.filter(d => Math.ceil(d.d/7) === w.n).forEach(d => {
+      const n = d.d, done = isDone(n), un = unlocked(n), cur = n === cd, ms = MS[n];
+      html += `<li class="node ${done?"done":""} ${cur?"cur":""} ${!un?"locked":""} ${ms?"msn":""}">
+        <a href="#day/${n}" class="node-a" data-locked="${un?"":n}">
+          <span class="node-c">${done?"✓":!un?"<svg viewBox='0 0 24 24' width='16' height='16' fill='none' stroke='currentColor' stroke-width='2'><rect x='5' y='11' width='14' height='10' rx='2'/><path d='M8 11V7a4 4 0 0 1 8 0v4'/></svg>":n}</span>
+          <span class="node-t"><small>Day ${n}${isFocus(d)?` <span class="focus-dot"></span>`:""}</small><b>${esc(d.t)}</b>${ms?`<em>${ms.icon} ${esc(ms.name)}</em>`:""}</span>
+          ${cur?`<span class="node-go">Start</span>`:""}
+        </a></li>`;
+    });
+    html += `</ol>`;
+  });
+  html += `<a class="card cert-tease ${isDone(28)?"on":""}" href="#certificate"><span class="ic">✦</span><span><b>Your certificate</b><small>${isDone(28)?"Unlocked — view, print or share":"Unlocks after Day 28"}</small></span></a></div>`;
+  $("#app").innerHTML = html;
+}
+
+/* ---------- DAY PAGE ---------- */
+function renderDay(n){
+  const d = dayObj(n); if (!d) { location.hash = "#program"; return; }
+  const t = ob().time || 9;
+  const steps = [["Lesson","The principle, a bad vs. good example · 2 min"],["Rewrite drill","Fix a weak line in writing · 2 min"]];
+  if (t !== 5) steps.push(["Speak out loud",`${d.sp.secs}-second timed drill · 2 min`],["Scenario quiz",`${t===15?4:2} real situations · 1–2 min`]);
+  steps.push(["30-second mission","Say it out loud, then use it today · 1 min"]);
+  const rel = d.rel.map(id => TRICKS.find(x=>x.id===id)).filter(Boolean);
+  $("#app").innerHTML = `<div class="stack fade">
+    <a class="link" href="#program" style="padding-left:0">← Full program</a>
+    ${dayHero(d)}
+    <div class="grid2">${fixCard(d)}
+      <div class="card"><div class="eyebrow">Today’s ${t} minutes</div><ol class="steps" style="margin-bottom:0">${steps.map((s,i)=>`<li><span class="dot ${isDone(n)?"done":""}">${isDone(n)?"✓":i+1}</span><div><div class="t">${s[0]}</div><div class="m">${s[1]}</div></div></li>`).join("")}</ol></div>
+    </div>
+    ${rel.length ? `<div class="section-h"><h2>Related upgrades</h2><a class="link" href="#tricks">Library →</a></div><div class="grid2">${rel.map(trickCard).join("")}</div>` : ""}
+  </div>`;
+}
+
+/* ---------- DAY FLOW ---------- */
+function startDay(n){
+  if (!unlocked(n)) { toast(`Finish Day ${n-1} first`); return; }
+  const d = dayObj(n), t = ob().time || 9;
+  const steps = ["lesson","rewrite"]; if (t !== 5) steps.push("speak","quiz"); steps.push("mission");
+  const ip = P().inprog; let step = ip && ip.d === n && !isDone(n) ? Math.min(ip.step, steps.length-1) : 0;
+  flow = { type:"day", d, n, steps, step, xp:0 };
+  openSheet(); dayStep();
+}
+function dayNext(xp){ flow.xp += xp||0; flow.step++; P().inprog = { d: flow.n, step: flow.step }; save(); dayStep(); }
+function dayStep(){
+  const f = flow, d = f.d, n = f.n, k = f.steps[f.step], tot = f.steps.length;
+  clearTimers(); setProg(f.step/tot*100);
+  const lab = `Day ${n} · ${f.step+1} of ${tot}`;
+  if (k === "lesson") {
+    const c = ob().ctx;
+    return sheetHTML(`<div class="eyebrow">${lab} · Lesson</div><h1 class="display ink" style="margin:8px 0 12px">${esc(d.t)}</h1>
+      <p style="font-size:17px">${esc(d.p)}</p>
+      <div class="card" style="margin-top:16px"><div class="lbl not">Not that</div><p class="not-t">${esc(d.bad)}</p><div class="lbl say">Say this</div><p class="say-t">${esc(d.good)}</p>
+        ${c==="de"||c==="both"?`<div class="lbl" style="margin-top:12px;color:var(--gold)">Auf Deutsch</div><p class="say-t" style="font-size:17px">${esc(d.de)}</p>`:""}</div>
+      <div class="lesson"><div class="lbl">Why it works</div><p style="margin-top:4px">${esc(d.why)}</p></div>
+      <button class="btn btn-primary btn-block" style="margin-top:18px" id="dnext">Got it — to the drills →</button>`), $("#dnext").onclick = () => dayNext(10);
+  }
+  if (k === "rewrite") {
+    sheetHTML(`<div class="eyebrow">${lab} · Rewrite drill</div><h2 style="margin:8px 0 12px">Rewrite it like your time is valuable</h2>
+      <div class="card"><div class="lbl not">Weak version</div><p style="margin-top:4px;font-size:17px">${esc(d.rw.bad)}</p></div>
+      <textarea class="inp" id="rwi" style="margin-top:14px;min-height:110px" placeholder="Your version — short, calm, specific. No sorry, no maybe, no filler."></textarea>
+      <div id="rwo"></div>
+      <button class="btn btn-primary btn-block" style="margin-top:14px" id="rwb">Check my version</button>`);
+    $("#rwb").onclick = () => {
+      const v = $("#rwi").value.trim();
+      if ($("#rwb").dataset.checked) return dayNext(10);
+      const hits = v ? (v.match(WEAK_RE) || []).map(x=>x.toLowerCase()) : [];
+      const wv = v ? v.split(/\s+/).length : 0, wo = d.rw.bad.split(/\s+/).length, wm = d.rw.model.split(/\s+/).length;
+      $("#rwo").innerHTML = `<div class="fade">${v ? `<div class="stats" style="margin-top:14px"><div class="stat"><b>${wo}</b><span>words before</span></div><div class="stat"><b style="color:${wv<=wm*1.4?"var(--green)":"var(--gold)"}">${wv}</b><span>your words</span></div><div class="stat"><b style="color:${hits.length?"var(--red)":"var(--green)"}">${hits.length}</b><span>weak words</span></div></div>
+        <p class="small" style="margin-top:8px">${hits.length ? `Still in there: ${[...new Set(hits)].map(h=>`<mark>${esc(h)}</mark>`).join(" ")}. Cut them and read it again.` : "Clean — no apologies, hedges or filler detected."}${wv>wm*1.6?" It’s still long — could you cut it in half?":""}</p>` : `<p class="note" style="margin-top:14px">No version written — read the model answer out loud instead.</p>`}
+        <div class="card" style="margin-top:12px;border-color:var(--sage)"><div class="lbl say">Model answer</div><p class="say-t">${esc(d.rw.model)}</p></div></div>`;
+      $("#rwb").dataset.checked = "1"; $("#rwb").textContent = "Next →";
+    };
+    return;
+  }
+  if (k === "speak") {
+    return runArena({ topic:d.sp.prompt, fw:FW.find(x=>x.id===d.sp.fw) || FW[0], secs:d.sp.secs, inFlow:true, head:`${lab} · Speak out loud`, onDone: () => dayNext(20) });
+  }
+  if (k === "quiz") {
+    const main = dayQuiz(d), wc = weakCat(), r = rng(hash("day:"+n));
+    const pool = shuffle(SCEN.filter(s => s.cat === wc && s.id !== (main && main.id)), r);
+    const extra = shuffle(SCEN.filter(s => s.id !== (main && main.id) && !pool.slice(0,1).includes(s)), r);
+    const items = [main, pool[0]].concat((ob().time||9) === 15 ? extra.slice(0,2) : []).filter(Boolean);
+    return runQuiz(items, () => dayNext(0), `${lab} · Quiz`, true);
+  }
+  if (k === "mission") {
+    const real = window.MISSIONS[(n-1) % window.MISSIONS.length]; const C = 2*Math.PI*96;
+    sheetHTML(`<div class="eyebrow">${lab} · 30-second mission</div><h2 style="margin:8px 0 14px">Say it out loud</h2>
+      <div class="card mission"><p class="big" style="margin-top:0">${esc(d.m)}</p></div>
+      <div class="ring-wrap"><svg viewBox="0 0 220 220"><circle class="ring-bg" cx="110" cy="110" r="96"/><circle class="ring-fg" id="ring" cx="110" cy="110" r="96" stroke-dasharray="${C}" stroke-dashoffset="0" style="stroke:var(--gold)"/></svg><div class="ring-label"><b id="tl">30</b><span id="tphase">seconds</span></div></div>
+      <div class="card"><div class="eyebrow">Use it today</div><p style="margin-top:6px">${esc(real)}</p></div>
+      <div class="stack" style="margin-top:16px"><button class="btn btn-dark btn-block" id="mgo">▶ Start 30 seconds</button><button class="btn btn-primary btn-block" id="mdone">Complete Day ${n} ✓</button></div>`);
+    $("#mgo").onclick = () => {
+      clearTimers(); const t0 = Date.now(); vibrate(40); $("#mgo").textContent = "Speaking…"; $("#mgo").disabled = true;
+      timers.push(setInterval(() => { const el = Math.min(30,(Date.now()-t0)/1000), tl = $("#tl"); if (!tl) return; tl.textContent = Math.ceil(30-el); $("#ring").style.strokeDashoffset = C*(el/30);
+        if (el >= 30) { clearTimers(); vibrate([40,30,40]); tl.textContent = "✓"; $("#tphase").textContent = "done"; $("#mgo").textContent = "↻ Again"; $("#mgo").disabled = false; } }, 200));
+    };
+    $("#mdone").onclick = () => completeDay();
+    return;
+  }
+}
+function completeDay(){
+  const f = flow, n = f.n, first = !isDone(n);
+  clearTimers();
+  if (first) { P().done[n] = today(); f.xp += 50; }
+  S.xp += f.xp; P().inprog = null;
+  if (!S.days[today()]) S.days[today()] = { xp: f.xp, day: n }; else S.days[today()].xp = (S.days[today()].xp||0) + f.xp;
+  save(); renderTop(); setProg(100); vibrate([30,40,30]);
+  const ms = first && MS[n], nx = n < 28 ? dayObj(n+1) : null;
+  sheetHTML(`<div style="text-align:center;padding-top:22px">
+    <div class="confetti">${ms ? ms.icon : "✓"}</div>
+    <div class="eyebrow" style="margin-top:6px">Day ${n} of 28</div>
+    <h1 class="display ink" style="margin-top:6px">Day ${n} complete</h1>
+    <p class="muted" style="margin-top:8px">Nine minutes, invested deliberately. That’s how a high-value habit is built.</p>
+    <div class="stats" style="margin:22px 0"><div class="stat"><b>${streak()}</b><span>day streak</span></div><div class="stat"><b>${nDone()}/28</b><span>days done</span></div><div class="stat"><b>+${f.xp}</b><span>XP</span></div></div></div>
+    ${ms ? `<div class="ms-card"><div class="ms-badge">${ms.icon}</div><div><div class="ad-eyebrow">Milestone unlocked</div><b>${esc(ms.name)}</b><p>${esc(ms.promise)}</p></div></div>` : ""}
+    ${nx ? `<div class="card" style="margin-top:14px"><div class="eyebrow">Day ${n+1} unlocked</div><h3 style="margin-top:4px">${esc(nx.t)}</h3><p class="small muted" style="margin-top:4px">Short on days? You can catch up — start it now or come back tomorrow.</p></div>
+      <div class="stack" style="margin-top:16px"><button class="btn btn-cta btn-block" data-act="start-day" data-d="${n+1}">Start Day ${n+1} now<span class="arr">→</span></button><button class="btn btn-ghost btn-block" data-act="close-sheet">Done for today</button></div>`
+      : `<div class="stack" style="margin-top:16px"><a class="btn btn-cta btn-block" href="#certificate">Claim your certificate<span class="arr">→</span></a><button class="btn btn-ghost btn-block" data-act="close-sheet">Back</button></div>`}`);
+  flow = { type:"done" };
+}
+
+/* ---------- CERTIFICATE ---------- */
+function drawCert(cv, name, dateStr){
+  const W = 1600, H = 1130, x = cv.getContext("2d"); cv.width = W; cv.height = H;
+  const serif = '"Fraunces", Georgia, serif', sans = '"Inter", Arial, sans-serif';
+  x.fillStyle = "#FFFCF5"; x.fillRect(0,0,W,H);
+  x.strokeStyle = "#B8925A"; x.lineWidth = 6; x.strokeRect(40,40,W-80,H-80); x.lineWidth = 2; x.strokeRect(62,62,W-124,H-124);
+  x.fillStyle = "#1C1C1A"; x.fillRect(62,62,W-124,150);
+  x.textAlign = "center"; x.fillStyle = "#E3B26B"; x.font = `700 26px ${sans}`;
+  x.fillText("ARTICULATE  ·  28-DAY PROGRAM", W/2, 125);
+  x.fillStyle = "#FFFCF5"; x.font = `600 44px ${serif}`; x.fillText("Speak like your time is valuable", W/2, 182);
+  x.fillStyle = "#2E5B45"; x.font = `700 24px ${sans}`; x.fillText("CERTIFICATE OF COMPLETION", W/2, 300);
+  x.fillStyle = "#77756C"; x.font = `400 30px ${sans}`; x.fillText("This certificate is presented to", W/2, 370);
+  x.fillStyle = "#1C1C1A"; let fs = 96; x.font = `600 ${fs}px ${serif}`; while (x.measureText(name).width > W-320 && fs > 40) { fs -= 4; x.font = `600 ${fs}px ${serif}`; }
+  x.fillText(name, W/2, 480);
+  x.strokeStyle = "#B8925A"; x.lineWidth = 2; x.beginPath(); x.moveTo(W/2-360, 512); x.lineTo(W/2+360, 512); x.stroke();
+  x.fillStyle = "#3A3A36"; x.font = `400 30px ${sans}`;
+  x.fillText("for completing all 28 days of the Articulate program:", W/2, 575);
+  x.fillText("openers, clean asks, composure, negotiation and the final pitch.", W/2, 618);
+  const ms = [[7,"Three-sentence opener"],[14,"No sorry, no maybe"],[28,"Final pitch delivered"]];
+  ms.forEach((m,i) => { const cx = W/2 + (i-1)*400;
+    x.beginPath(); x.arc(cx, 720, 54, 0, Math.PI*2); x.fillStyle = i===2 ? "#B8925A" : "#2E5B45"; x.fill();
+    x.fillStyle = "#FFFCF5"; x.font = `700 24px ${sans}`; x.fillText("Day "+m[0], cx, 728);
+    x.fillStyle = "#1C1C1A"; x.font = `600 24px ${sans}`; x.fillText(m[1], cx, 810); });
+  x.fillStyle = "#1C1C1A"; x.font = `600 30px ${serif}`; x.fillText(dateStr, W/2-380, 920); x.fillText("Self-issued", W/2+380, 920);
+  x.strokeStyle = "#D8CFBC"; x.beginPath(); x.moveTo(W/2-560, 940); x.lineTo(W/2-200, 940); x.moveTo(W/2+200, 940); x.lineTo(W/2+560, 940); x.stroke();
+  x.fillStyle = "#77756C"; x.font = `500 20px ${sans}`; x.fillText("DATE COMPLETED", W/2-380, 972); x.fillText("ISSUED BY THE ARTICULATE APP", W/2+380, 972);
+  x.font = `400 19px ${sans}`; x.fillText("A personal practice record generated by the Articulate app. Not an official accreditation or qualification.", W/2, 1040);
+}
+function renderCert(){
+  if (!isDone(28)) {
+    const left = 28 - nDone();
+    $("#app").innerHTML = `<div class="stack fade"><a class="link" href="#program" style="padding-left:0">← Full program</a>
+      <div class="ad-hero"><div class="ad-eyebrow">Certificate · locked</div><h1 class="display">Earn it in <span class="grad">${left} more day${left===1?"":"s"}</span></h1>
+        <p class="ad-sub">Finish Day 28 — the Final Pitch — and your certificate unlocks here, with your name and completion date. Printable and shareable as an image.</p>
+        ${curDay()<=28?`<button class="btn btn-cta btn-block" data-act="start-day" data-d="${curDay()}">Continue · Day ${curDay()}<span class="arr">→</span></button>`:""}</div>
+      ${progressCard()}</div>`;
+    return;
+  }
+  const name = (S.cert && S.cert.name) || ob().name || "Alex", date = fmtDate(P().done[28]);
+  $("#app").innerHTML = `<div class="stack fade"><a class="link no-print" href="#program" style="padding-left:0">← Full program</a>
+    <div class="hero no-print"><div class="eyebrow">Day 28 complete</div><h1 style="margin-top:6px">Your certificate</h1><p class="muted">Self-issued by this app as a record of your practice — not an official accreditation.</p></div>
+    <img class="cert-img" id="certimg" alt="Articulate certificate of completion for ${esc(name)}">
+    <div class="card no-print"><div class="eyebrow" style="margin-bottom:8px">Name on certificate</div><input class="search" id="certname" maxlength="40" value="${esc(name)}" style="margin:0"></div>
+    <div class="grid2 no-print" style="grid-template-columns:1fr 1fr 1fr"><button class="btn btn-primary" data-act="cert-dl">Save</button><button class="btn btn-dark" data-act="cert-share">Share</button><button class="btn btn-ghost" data-act="cert-print">Print</button></div>
+  </div>`;
+  const cv = document.createElement("canvas"); window.__certCanvas = cv;
+  const paint = () => { const nm = ($("#certname") ? $("#certname").value.trim() : name) || "Alex"; drawCert(cv, nm, date); const img = $("#certimg"); if (img) img.src = cv.toDataURL("image/png"); };
+  paint(); (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(paint);
+  $("#certname").oninput = () => { S.cert = { name: $("#certname").value.trim(), date: P().done[28] }; save(); paint(); };
+}
+function certAction(a){
+  const cv = window.__certCanvas; if (!cv) return;
+  const fname = `articulate-certificate-${P().done[28]||today()}.png`;
+  const dl = () => { const l = document.createElement("a"); l.href = cv.toDataURL("image/png"); l.download = fname; document.body.appendChild(l); l.click(); l.remove(); };
+  if (a === "cert-dl") dl();
+  else if (a === "cert-print") window.print();
+  else if (a === "cert-share") {
+    cv.toBlob(b => { try { const file = new File([b], fname, { type:"image/png" });
+      if (navigator.canShare && navigator.canShare({ files:[file] })) navigator.share({ files:[file], title:"Articulate — 28-day certificate" }).catch(()=>{});
+      else { dl(); toast("Sharing isn’t supported here — image saved instead"); } } catch(e){ dl(); } }, "image/png");
+  }
+}
+
 /* ---------------- global events ---------------- */
 document.addEventListener("click", e => {
   const el = e.target.closest("[data-act]"); if (!el) return;
   const a = el.dataset.act, id = el.dataset.id;
   if (a === "close-sheet") closeSheet();
+  else if (a === "start-day") { const n = +el.dataset.d; if ($("#sheet").classList.contains("show")) { clearTimers(); } startDay(n); }
+  else if (a === "focus-quiz") { const c = weakCat(); startQuiz(shuffle(SCEN.filter(s=>s.cat===c)).concat(shuffle(SCEN.filter(s=>s.cat!==c))).slice(0,5), "Focus drill"); }
+  else if (a === "cert-dl" || a === "cert-share" || a === "cert-print") certAction(a);
+  else if (a === "redo-ob") openOnboarding();
   else if (a === "workout") startWorkout();
   else if (a === "bonus") { if (flow) { flow = null; } $("#sheet").classList.contains("show") ? (clearTimers(), bonusInPlace()) : bonus(); }
   else if (a === "mission-accept") { completeStep(4, 10); }
@@ -566,13 +908,15 @@ document.addEventListener("click", e => {
   else if (a === "del-note") { S.notes = S.notes.filter(n=>n.id!==id); save(); renderVault(); }
   else if (a === "drill") openDrill(el.dataset.d);
   else if (a === "export") { const blob = new Blob([JSON.stringify(S,null,2)],{type:"application/json"}); const u = URL.createObjectURL(blob); const l = document.createElement("a"); l.href=u; l.download=`articulate-progress-${today()}.json`; l.click(); setTimeout(()=>URL.revokeObjectURL(u),1000); }
-  else if (a === "reset") { if (confirm("Reset all streaks, XP, saved phrases and notes on this device?")) { S = def(); save(); renderTop(); renderVault(); toast("All data reset"); } }
+  else if (a === "reset") { if (confirm("Reset all streaks, XP, saved phrases and notes on this device?")) { S = def(); save(); renderTop(); renderVault(); toast("All data reset"); openOnboarding(); } }
 });
 function bonusInPlace(){ S.bonus=(S.bonus||0)+1; save(); flow = { type:"quiz" }; runQuiz(shuffle(SCEN).slice(0,5), () => closeSheet(), "Bonus round", false); }
+document.addEventListener("click", e => { const l = e.target.closest("[data-locked]"); if (l && l.dataset.locked) { e.preventDefault(); toast(`Finish Day ${l.dataset.locked-1} to unlock Day ${l.dataset.locked}`); } }, true);
 document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#sheet").classList.contains("show")) closeSheet(); });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !$("#sheet").classList.contains("show") && tab === "today") renderToday(); });
 window.addEventListener("hashchange", () => { if ($("#sheet").classList.contains("show")) { clearTimers(); $("#sheet").classList.remove("show"); document.body.style.overflow=""; flow=null; } route(); });
 
 renderTop(); route();
+if (needsOnboarding()) openOnboarding();
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(()=>{});
 })();
